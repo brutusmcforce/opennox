@@ -7,6 +7,8 @@ jobs:
   remove-all-artifacts:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: write # delete artifacts
 
     steps:
       - name: Remove ALL artifacts
