@@ -1021,6 +1021,18 @@ func nox_xxx_mapGetTypeMB_4CFFA0(a1 unsafe.Pointer) noxflags.GameFlag {
 	return nox_mapToGameFlags(int(val))
 }
 
+// resetStatMult sets the class stat multipliers back to 1 and recalculates the
+// class stats. Quest mode multiplies health/mana by 3 and only restores the old
+// multipliers when leaving quest as host, so they can leak into a later solo/co-op
+// game. Players are not recomputed here, because recomputing refills HP/mana.
+func (s *Server) resetStatMult() {
+	one := server.ClassStats{Health: 1, Mana: 1, Strength: 1, Speed: 1}
+	s.Players.Mult.Warrior = one
+	s.Players.Mult.Wizard = one
+	s.Players.Mult.Conjurer = one
+	s.CalcClassStats()
+}
+
 func (s *Server) nox_xxx_mapReadSetFlags_4CF990() {
 	stt := getCurrentSettings2()
 	if noxflags.HasGame(noxflags.GameModeElimination) && (memmap.Int32(0x973F18, 3800) < 0 || (stt.Field52&0x400 == 0)) {
@@ -1028,7 +1040,16 @@ func (s *Server) nox_xxx_mapReadSetFlags_4CF990() {
 	}
 	legacy.Sub_455C10()
 	legacy.Sub_456050()
-	if noxflags.HasGame(noxflags.GameModeQuest) && memmap.Int32(0x973F18, 3800) < 0 {
+	// Quest lobby/chat map: the quest flag is still set here, but gets cleared below.
+	questLobby := noxflags.HasGame(noxflags.GameModeQuest) && memmap.Int32(0x973F18, 3800) < 0
+	// Once the mode is decided: reset quest x3 multipliers on any non-quest map
+	// (solo/co-op, arena, other multiplayer). Never on a quest map or quest lobby.
+	defer func() {
+		if !questLobby && !noxflags.HasGame(noxflags.GameModeQuest) {
+			s.resetStatMult()
+		}
+	}()
+	if questLobby {
 		s.sub_4D6B10(true)
 		s.TeamsRemoveActive(true)
 	}

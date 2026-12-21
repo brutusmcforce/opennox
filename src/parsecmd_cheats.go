@@ -208,10 +208,11 @@ func init() {
 		Flags:  console.Server | console.Cheat,
 		Func:   noxCheatGoto,
 	})
+	// HelpID "spawnhelp" may override Help in localized game data; keep both in sync.
 	noxCmdCheat.Register(&console.Command{
 		Token:  "spawn",
 		HelpID: "spawnhelp",
-		Help:   "spawns an item or creature with a given name",
+		Help:   "spawns an item or creature: spawn <name> [count] [quality=NAME] [material=NAME] [enchant1=NAME] [enchant2=NAME]",
 		Flags:  console.Server | console.Cheat,
 		Func:   noxCheatSpawn,
 	})
@@ -567,34 +568,74 @@ func noxCheatTpTo(ctx context.Context, c *console.Console, tokens []string) bool
 	return true
 }
 
+// noxCheatSpawn creates an item or creature.
+//
+// For items with modifiers (weapons, armor, wands and flags), the extended form
+// accepts quality/effectiveness, material, enchant1 and enchant2 names. The
+// slots follow server.ModifierInitData. Unknown names and unsupported item
+// types are rejected before anything is spawned; modifiers that do not fit the
+// item or slot produce advisory warnings. Unspecified slots keep the item's
+// defaults. Item creation gives weapons, armor and wands full durability, and
+// wands full charges.
+//
+// Quest characters may drop items that are not quest-eligible when the
+// character is loaded, unless questanyitems is enabled.
 func noxCheatSpawn(ctx context.Context, c *console.Console, tokens []string) bool {
 	s := noxServer
-	cnt := 1
-	switch len(tokens) {
-	default:
-		c.Print(console.ColorLightRed, "expected an object name")
+
+	args, err := parseSpawnArgs(tokens)
+	if err != nil {
+		c.Printf(console.ColorLightRed, "%v", err)
 		return false
-	case 2:
-		var err error
-		cnt, err = strconv.Atoi(tokens[1])
-		if err != nil {
-			c.Printf(console.ColorLightRed, "%s must be an integer", tokens[1])
-			return true
-		}
-	case 1:
 	}
-	typ := s.Types.ByID(tokens[0])
+
+	typ := s.Types.ByID(args.Type)
 	if typ == nil {
-		c.Printf(console.ColorLightRed, "unknown object: %q", tokens[0])
+		c.Printf(console.ColorLightRed, "unknown object: %q", args.Type)
 		return true
 	}
+
+	mods, err := resolveSpawnMods(args.Mods)
+	if err != nil {
+		c.Printf(console.ColorLightRed, "%v", err)
+		return true
+	}
+	hasMods := modsRequested(mods)
+
+	// If modifiers were requested, validate the type before spawning anything,
+	// so an unsupported item is not created without its modifiers.
+	if hasMods {
+		if !typ.Class().HasAny(itemClasses) || typ.InitDataSize == 0 {
+			c.Printf(console.ColorLightRed, "item %q does not support modifiers", typ.ID())
+			return true
+		}
+	}
+	if args.Count == 0 {
+		c.Printf(console.ColorLightYellow, "nothing spawned: count is 0")
+		return true
+	}
+
 	host := cheatHost(c)
 	if host == nil {
 		return true
 	}
+	if hasMods {
+		for _, w := range spawnModWarnings(typ, args.Mods, mods) {
+			c.Printf(console.ColorLightYellow, "warning: modifier %q may not be valid for item %q in slot %d (%s)", w.Name, typ.ID(), w.Slot, w.Reason)
+		}
+	}
 	pos := host.Pos()
-	for i := 0; i < cnt; i++ {
-		s.createObject(typ, pos)
+	for i := 0; i < args.Count; i++ {
+		obj := s.createObject(typ, pos)
+		if obj == nil {
+			continue
+		}
+		if hasMods {
+			if err := applySpawnMods(obj, mods); err != nil {
+				c.Printf(console.ColorLightRed, "%v", err)
+				continue
+			}
+		}
 	}
 	c.Printf(console.ColorLightYellow, "created %q at (%d, %d)", typ.ID(), int(pos.X), int(pos.Y))
 	return true
